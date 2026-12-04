@@ -166,6 +166,9 @@ system.ntfy.sendMessage(serverUrl='https://ntfy.example.com', topic='alerts', me
 
 Keyword arguments: `serverUrl`, `topic`, `message`, `title`, `tags`, `priority`, `clickAction`, `attach`, `actions`, `icon`, `username`, `password`, `profile`, `markdown`, `filename`, `email`, `call`, `delay`, `sequenceId`. The first twelve keep their original positional order. Returns `True` if the server accepted the message.
 
+- Naming a profile that isn't running raises a Java `IllegalArgumentException`. Jython's `except Exception` doesn't catch Java exceptions; use `except java.lang.Exception`.
+- Write non-ASCII text as unicode literals (`u'über ✓'`). A plain `'...'` literal holds raw bytes in Jython 2.7 and arrives garbled.
+
 Tag Alarm Properties
 ---------------
 
