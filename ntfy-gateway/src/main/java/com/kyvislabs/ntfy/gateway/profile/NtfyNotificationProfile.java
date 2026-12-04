@@ -30,6 +30,7 @@ import com.inductiveautomation.ignition.gateway.secrets.Secret;
 import com.inductiveautomation.ignition.gateway.secrets.SecretConfig;
 import com.kyvislabs.ntfy.common.NtfyClient;
 import com.kyvislabs.ntfy.common.NtfyMessage;
+import com.kyvislabs.ntfy.common.scripting.AbstractScriptModule.SequenceAction;
 
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.MDC;
@@ -203,8 +204,16 @@ public class NtfyNotificationProfile implements AlarmNotificationProfile {
     }
 
     /** Publishes with this profile's server and credentials; used by system.ntfy.sendMessage(profile=...). */
-    public boolean send(NtfyMessage message) {
-        return ntfyClient.send(serverUrl, message, username, password);
+    /** Publishes a scripted message with this profile's server and credentials. */
+    public NtfyClient.Result publish(NtfyMessage message) {
+        return NtfyClient.await(ntfyClient.publishAsync(serverUrl, message, username, password));
+    }
+
+    /** Clears or deletes a notification by sequence ID with this profile's server and credentials. */
+    public NtfyClient.Result sequence(SequenceAction action, String topic, String sequenceId) {
+        return NtfyClient.await(action == SequenceAction.DELETE
+                ? ntfyClient.deleteAsync(serverUrl, topic, sequenceId, username, password)
+                : ntfyClient.clearAsync(serverUrl, topic, sequenceId, username, password));
     }
 
     @Override

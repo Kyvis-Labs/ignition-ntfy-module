@@ -128,8 +128,12 @@ The `Actions` property adds buttons to notifications, allowing for direct intera
 
 ntfy shows at most three buttons. When an Acknowledgement Topic is set, the `Ack Alarm` button takes the first slot, so only the first two of your actions are shown.
 
-#### Example
+The short format is `<type>, <label>, <parameters>[, <options>]`, with actions separated by `;`. The types are `view` (open a URL or app), `http` (send a request from the phone), `broadcast` (Android intent) and `copy` (copy a value to the clipboard; ntfy 2.17+ and current apps).
+
+#### Examples
 ```view, Open Kyvis Labs, https://www.kyvislabs.com, clear=true```
+
+```copy, Copy tag path, [default]Pumps/Pump3/Fault```
 
 ### `Attach`
 The `Attach` property allows you to send files to your phone as part of the notification.  More information can be found [here](https://docs.ntfy.sh/publish/#attachments)
@@ -154,7 +158,7 @@ Each of a user's topics is published in parallel. A publish that fails with a ne
 Scripting
 ---------------
 
-`system.ntfy.sendMessage` is available in gateway, Vision client and Designer scope; clients publish through the gateway.
+`system.ntfy.sendMessage`, `publish`, `clearMessage` and `deleteMessage` are available in gateway, Vision client and Designer scope; clients go through the gateway.
 
 ```python
 # Through a running ntfy notification profile: uses the profile's server URL and credentials.
@@ -165,6 +169,21 @@ system.ntfy.sendMessage(serverUrl='https://ntfy.example.com', topic='alerts', me
 ```
 
 Keyword arguments: `serverUrl`, `topic`, `message`, `title`, `tags`, `priority`, `clickAction`, `attach`, `actions`, `icon`, `username`, `password`, `profile`, `markdown`, `filename`, `email`, `call`, `delay`, `sequenceId`. The first twelve keep their original positional order. Returns `True` if the server accepted the message.
+
+`delay` accepts a duration (`30m`, `2h`), a time of day (`9am`, `17:30`), a Unix timestamp, a natural phrase (`tomorrow, 8am`) or an RFC 3339 time (`2026-12-24T08:00:00-06:00`). By default ntfy accepts 10 seconds to 3 days ahead. Times of day are read in the ntfy server's time zone, and a delayed message can't also use `email` or `call`.
+
+`publish` takes the same arguments but returns a dict, so a script can update, clear or delete its notification later. `clearMessage` dismisses the notification on every device; `deleteMessage` also removes it from the server's cache. Both need ntfy 2.16 or later and take `topic`, `sequenceId`, and either `profile` or `serverUrl` (plus `username`/`password`).
+
+```python
+r = system.ntfy.publish(profile='ntfy', topic='alerts', title='Tank 2', message='Filling')
+# {'success': True, 'status': 200, 'id': 'xE73Iyuabi', 'sequenceId': 'xE73Iyuabi', 'error': None}
+
+# Replace it in place, then dismiss it everywhere.
+system.ntfy.publish(profile='ntfy', topic='alerts', title='Tank 2', message='Full', sequenceId=r['sequenceId'])
+system.ntfy.clearMessage(profile='ntfy', topic='alerts', sequenceId=r['sequenceId'])
+```
+
+A failed send returns `success: False` with `error` set; it doesn't raise.
 
 - Naming a profile that isn't running raises a Java `IllegalArgumentException`. Jython's `except Exception` doesn't catch Java exceptions; use `except java.lang.Exception`.
 - Write non-ASCII text as unicode literals (`u'über ✓'`). A plain `'...'` literal holds raw bytes in Jython 2.7 and arrives garbled.

@@ -14,7 +14,12 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -34,8 +39,19 @@ public class NtfyClient {
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
     private final Logger logger = LoggerFactory.getLogger("ntfy.client");
 
-    /** Outcome of a publish or clear: success means HTTP 2xx. status is 0 when no response was received. */
-    public record Result(boolean success, int status, String error) {
+    /** ntfy's rule for topics and sequence IDs. */
+    private static final Pattern ID = Pattern.compile("[-_A-Za-z0-9]{1,64}");
+
+    /**
+     * Outcome of a publish, clear or delete: success means HTTP 2xx; status is 0 when no response was received.
+     * For a successful publish, id is ntfy's message ID and sequenceId the ID to update, clear or delete it by
+     * (the message ID when none was given).
+     */
+    public record Result(boolean success, int status, String error, String id, String sequenceId) {
+        public Result(boolean success, int status, String error) {
+            this(success, status, error, null, null);
+        }
+
         static Result failed(String error) {
             return new Result(false, 0, error);
         }
@@ -63,19 +79,41 @@ public class NtfyClient {
      */
     public CompletableFuture<Result> clearAsync(String serverUrl, String topic, String sequenceId,
                                                 String username, String password) {
+        return sequenceAsync("PUT", "/clear", "clear", serverUrl, topic, sequenceId, username, password);
+    }
+
+    /**
+     * Deletes the notification with this sequence ID from every device subscribed to the topic, and from the
+     * server's cache ({@code DELETE /<topic>/<sequence id>}). Same retry and failure handling as {@link #publishAsync}.
+     */
+    public CompletableFuture<Result> deleteAsync(String serverUrl, String topic, String sequenceId,
+                                                 String username, String password) {
+        return sequenceAsync("DELETE", "", "delete", serverUrl, topic, sequenceId, username, password);
+    }
+
+    private CompletableFuture<Result> sequenceAsync(String method, String suffix, String what, String serverUrl,
+                                                    String topic, String sequenceId, String username,
+                                                    String password) {
+        String t = StringUtils.trimToEmpty(topic);
+        String seq = StringUtils.trimToEmpty(sequenceId);
+        if (!ID.matcher(t).matches() || !ID.matcher(seq).matches()) {
+            String error = "invalid topic or sequence ID (1-64 letters, digits, '-' or '_'): '" + t + "', '" + seq + "'";
+            logger.error("Unable to {} on ntfy: {}", what, error);
+            return CompletableFuture.completedFuture(Result.failed(error));
+        }
         HttpRequest request;
         try {
             HttpRequest.Builder b = HttpRequest.newBuilder()
-                    .uri(URI.create(topicUrl(serverUrl, topic) + "/" + sequenceId + "/clear"))
+                    .uri(URI.create(topicUrl(serverUrl, t) + "/" + seq + suffix))
                     .timeout(TIMEOUT)
-                    .PUT(HttpRequest.BodyPublishers.noBody());
+                    .method(method, HttpRequest.BodyPublishers.noBody());
             authorizationHeader(username, password).ifPresent(v -> b.header("Authorization", v));
             request = b.build();
         } catch (Exception e) {
-            logger.error("Unable to build the clear for topic '{}'", topic, e);
+            logger.error("Unable to build the {} for topic '{}'", what, t, e);
             return CompletableFuture.completedFuture(Result.failed(e.toString()));
         }
-        return attempt(request, 1, "clear of " + sequenceId + " on topic '" + topic + "'");
+        return attempt(request, 1, what + " of " + seq + " on topic '" + t + "'");
     }
 
     /**
@@ -126,13 +164,18 @@ public class NtfyClient {
     }
 
     public boolean send(String serverUrl, NtfyMessage msg, String username, String password) {
+        return await(publishAsync(serverUrl, msg, username, password)).success();
+    }
+
+    /** Waits for a publish, clear or delete. Never throws. */
+    public static Result await(CompletableFuture<Result> future) {
         try {
-            return publishAsync(serverUrl, msg, username, password).get().success();
+            return future.get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return false;
+            return Result.failed("interrupted");
         } catch (Exception e) {
-            return false;
+            return Result.failed(e.toString());
         }
     }
 
@@ -142,7 +185,7 @@ public class NtfyClient {
                     Throwable cause = error instanceof CompletionException && error.getCause() != null
                             ? error.getCause() : error;
                     if (cause == null && response.statusCode() >= 200 && response.statusCode() < 300) {
-                        return CompletableFuture.completedFuture(new Result(true, response.statusCode(), null));
+                        return CompletableFuture.completedFuture(success(response));
                     }
 
                     boolean retryable = cause != null
@@ -170,6 +213,23 @@ public class NtfyClient {
                             new Result(false, response == null ? 0 : response.statusCode(), detail));
                 })
                 .thenCompose(f -> f);
+    }
+
+    /** A 2xx result, with the message and sequence IDs when the body is a published message. */
+    private static Result success(HttpResponse<String> response) {
+        String id = null;
+        String sequenceId = null;
+        try {
+            JsonElement body = JsonParser.parseString(StringUtils.defaultString(response.body()));
+            if (body.isJsonObject()) {
+                JsonObject o = body.getAsJsonObject();
+                id = o.has("id") ? o.get("id").getAsString() : null;
+                sequenceId = o.has("sequence_id") ? o.get("sequence_id").getAsString() : id;
+            }
+        } catch (RuntimeException ignored) {
+            // Not JSON (e.g. a proxy's empty 200): still a success, just without IDs.
+        }
+        return new Result(true, response.statusCode(), null, id, sequenceId);
     }
 
     /** Retry-After (seconds form) when the server sent one, else 1 s, 2 s, ...; capped. */

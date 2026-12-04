@@ -2,7 +2,9 @@ package com.kyvislabs.ntfy.client;
 
 import com.google.gson.Gson;
 import com.inductiveautomation.ignition.client.gateway_interface.GatewayConnection;
+import com.kyvislabs.ntfy.common.NtfyClient;
 import com.kyvislabs.ntfy.common.NtfyMessage;
+import com.kyvislabs.ntfy.common.scripting.RpcJson;
 import com.kyvislabs.ntfy.common.scripting.AbstractScriptModule;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientScripts;
 
@@ -18,8 +20,15 @@ public class ClientScriptModule extends AbstractScriptModule {
     );
 
     @Override
-    protected boolean sendImpl(String profile, String serverUrl, String username, String password,
-                               NtfyMessage message) {
-        return RPC.send(profile, serverUrl, username, password, GSON.toJson(message));
+    protected NtfyClient.Result publishImpl(String profile, String serverUrl, String username, String password,
+                                            NtfyMessage message) {
+        return RpcJson.fromJson(RPC.publish(profile, serverUrl, username, password, GSON.toJson(message)));
+    }
+
+    @Override
+    protected NtfyClient.Result sequenceImpl(SequenceAction action, String profile, String serverUrl,
+                                             String username, String password, String topic, String sequenceId) {
+        return RpcJson.fromJson(RPC.sequence(action.name(), profile, serverUrl, username, password, topic,
+                sequenceId));
     }
 }

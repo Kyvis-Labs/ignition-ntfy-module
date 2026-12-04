@@ -3,12 +3,15 @@ package com.kyvislabs.ntfy.common.scripting;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.python.core.Py;
+import org.python.core.PyDictionary;
 import org.python.core.PyObject;
 
 import com.inductiveautomation.ignition.common.BundleUtil;
 import com.inductiveautomation.ignition.common.script.PyArgParser;
 import com.inductiveautomation.ignition.common.script.builtin.KeywordArgs;
 import com.inductiveautomation.ignition.common.script.hints.JythonElement;
+import com.kyvislabs.ntfy.common.NtfyClient;
 import com.kyvislabs.ntfy.common.NtfyMessage;
 
 public abstract class AbstractScriptModule {
@@ -41,13 +44,61 @@ public abstract class AbstractScriptModule {
     @JythonElement(docBundlePrefix = "AbstractScriptModule")
     public boolean sendMessage(PyObject[] pyArgs, String[] keywords) throws Exception {
         PyArgParser args = PyArgParser.parseArgs(pyArgs, keywords, NAMES, TYPES, "sendMessage");
+        return publishImpl(requireTarget(args, "sendMessage"), args.getString("serverUrl").orElse(""),
+                args.getString("username").orElse(""), args.getString("password").orElse(""),
+                message(args)).success();
+    }
 
+    @KeywordArgs(
+        names = {"serverUrl", "topic", "message", "title", "tags", "priority", "clickAction", "attach", "actions",
+                "icon", "username", "password", "profile", "markdown", "filename", "email", "call", "delay",
+                "sequenceId"},
+        types = {String.class, String.class, String.class, String.class, String.class, String.class, String.class,
+                String.class, String.class, String.class, String.class, String.class, String.class, Boolean.class,
+                String.class, String.class, String.class, String.class, String.class}
+    )
+    @JythonElement(docBundlePrefix = "AbstractScriptModule")
+    public PyDictionary publish(PyObject[] pyArgs, String[] keywords) throws Exception {
+        PyArgParser args = PyArgParser.parseArgs(pyArgs, keywords, NAMES, TYPES, "publish");
+        return toDict(publishImpl(requireTarget(args, "publish"), args.getString("serverUrl").orElse(""),
+                args.getString("username").orElse(""), args.getString("password").orElse(""), message(args)));
+    }
+
+    @KeywordArgs(names = {"topic", "sequenceId", "profile", "serverUrl", "username", "password"},
+            types = {String.class, String.class, String.class, String.class, String.class, String.class})
+    @JythonElement(docBundlePrefix = "AbstractScriptModule")
+    public boolean clearMessage(PyObject[] pyArgs, String[] keywords) throws Exception {
+        return sequence(SequenceAction.CLEAR, pyArgs, keywords, "clearMessage");
+    }
+
+    @KeywordArgs(names = {"topic", "sequenceId", "profile", "serverUrl", "username", "password"},
+            types = {String.class, String.class, String.class, String.class, String.class, String.class})
+    @JythonElement(docBundlePrefix = "AbstractScriptModule")
+    public boolean deleteMessage(PyObject[] pyArgs, String[] keywords) throws Exception {
+        return sequence(SequenceAction.DELETE, pyArgs, keywords, "deleteMessage");
+    }
+
+    private static final String[] SEQ_NAMES = {"topic", "sequenceId", "profile", "serverUrl", "username", "password"};
+    private static final Class<?>[] SEQ_TYPES = {String.class, String.class, String.class, String.class,
+            String.class, String.class};
+
+    private boolean sequence(SequenceAction action, PyObject[] pyArgs, String[] keywords, String function) {
+        PyArgParser args = PyArgParser.parseArgs(pyArgs, keywords, SEQ_NAMES, SEQ_TYPES, function);
+        return sequenceImpl(action, requireTarget(args, function), args.getString("serverUrl").orElse(""),
+                args.getString("username").orElse(""), args.getString("password").orElse(""),
+                args.requireString("topic"), args.requireString("sequenceId")).success();
+    }
+
+    /** Returns the profile name (possibly blank); throws when neither a profile nor a server URL is given. */
+    private static String requireTarget(PyArgParser args, String function) {
         String profile = args.getString("profile").orElse("");
-        String serverUrl = args.getString("serverUrl").orElse("");
-        if (StringUtils.isBlank(profile) && StringUtils.isBlank(serverUrl)) {
-            throw new IllegalArgumentException("sendMessage needs either profile or serverUrl");
+        if (StringUtils.isBlank(profile) && StringUtils.isBlank(args.getString("serverUrl").orElse(""))) {
+            throw new IllegalArgumentException(function + " needs either profile or serverUrl");
         }
+        return profile;
+    }
 
+    private static NtfyMessage message(PyArgParser args) {
         NtfyMessage m = new NtfyMessage(args.requireString("topic"), args.requireString("message"));
         m.title = args.getString("title").orElse("");
         m.tags = args.getString("tags").orElse("");
@@ -62,9 +113,17 @@ public abstract class AbstractScriptModule {
         m.call = args.getString("call").orElse("");
         m.delay = args.getString("delay").orElse("");
         m.sequenceId = args.getString("sequenceId").orElse("");
+        return m;
+    }
 
-        return sendImpl(profile, serverUrl, args.getString("username").orElse(""),
-                args.getString("password").orElse(""), m);
+    private static PyDictionary toDict(NtfyClient.Result r) {
+        PyDictionary d = new PyDictionary();
+        d.__setitem__(Py.newString("success"), Py.newBoolean(r.success()));
+        d.__setitem__(Py.newString("status"), Py.newInteger(r.status()));
+        d.__setitem__(Py.newString("id"), r.id() == null ? Py.None : Py.newUnicode(r.id()));
+        d.__setitem__(Py.newString("sequenceId"), r.sequenceId() == null ? Py.None : Py.newUnicode(r.sequenceId()));
+        d.__setitem__(Py.newString("error"), r.error() == null ? Py.None : Py.newUnicode(r.error()));
+        return d;
     }
 
     public boolean sendMessage(String serverUrl, String topic, String message, String title, String tags,
@@ -78,13 +137,20 @@ public abstract class AbstractScriptModule {
         m.attach = attach;
         m.actions = actions;
         m.icon = icon;
-        return sendImpl("", serverUrl, username, password, m);
+        return publishImpl("", serverUrl, username, password, m).success();
     }
+
+    public enum SequenceAction { CLEAR, DELETE }
 
     /**
      * With a profile, the gateway publishes through that running ntfy notification profile (its server URL and
      * credentials; serverUrl/username/password are ignored). Otherwise it publishes to serverUrl directly.
      */
-    protected abstract boolean sendImpl(String profile, String serverUrl, String username, String password,
-                                        NtfyMessage message);
+    protected abstract NtfyClient.Result publishImpl(String profile, String serverUrl, String username,
+                                                     String password, NtfyMessage message);
+
+    /** Clears or deletes the notification with this sequence ID; profile/serverUrl as for {@link #publishImpl}. */
+    protected abstract NtfyClient.Result sequenceImpl(SequenceAction action, String profile, String serverUrl,
+                                                      String username, String password, String topic,
+                                                      String sequenceId);
 }

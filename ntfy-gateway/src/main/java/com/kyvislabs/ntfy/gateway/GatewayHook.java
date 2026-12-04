@@ -33,7 +33,7 @@ public class GatewayHook extends AbstractGatewayModuleHook {
     private final Logger logger = LoggerFactory.getLogger("Ntfy.Gateway.Hook");
 
     private GatewayContext gatewayContext;
-    private final NtfyClientImpl ntfyClient = new NtfyClientImpl(NtfyProfiles::send);
+    private final NtfyClientImpl ntfyClient = new NtfyClientImpl(NtfyProfiles.SCRIPTING);
 
     @Override
     public void setup(GatewayContext context) {
