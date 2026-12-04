@@ -1,216 +1,309 @@
 package com.kyvislabs.ntfy.gateway.profile;
 
-import java.io.*;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.List;
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Flow;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
-import javax.crypto.BadPaddingException;
-import javax.crypto.Cipher;
-import javax.crypto.IllegalBlockSizeException;
-import javax.crypto.KeyGenerator;
-import javax.crypto.NoSuchPaddingException;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
-
-import com.inductiveautomation.ignition.common.util.LoggerEx;
-
-import com.fasterxml.jackson.annotation.JsonAutoDetect;
-import com.fasterxml.jackson.annotation.JsonAutoDetect.Visibility;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.inductiveautomation.ignition.common.QualifiedPath;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.inductiveautomation.ignition.common.alarming.EventData;
 import com.inductiveautomation.ignition.common.alarming.config.CommonAlarmProperties;
 import com.inductiveautomation.ignition.common.config.PropertySet;
 import com.inductiveautomation.ignition.common.config.PropertySetBuilder;
+import com.inductiveautomation.ignition.common.util.LoggerEx;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
+import com.kyvislabs.ntfy.common.NtfyClient;
+import org.apache.commons.lang3.StringUtils;
 
+/**
+ * Streams the profile's ack topic and acknowledges the alarms named in each signed "Ack Alarm" message.
+ *
+ * <p>On first connect it replays the last hour of the topic, so acks pressed while the gateway or profile was down
+ * are not lost (acking an already-acked event is a no-op); after that it resumes from the last message id seen.
+ *
+ * <p>The stream is read asynchronously through a line subscriber, so stopping it is a matter of cancelling the
+ * subscription, which closes the connection. No thread ever sits in a blocking socket read: neither
+ * {@code HttpURLConnection} nor JDK 17's {@code ofInputStream()} can be woken from one before the next keepalive.
+ */
 public class NtfyAckSubscriber {
+    /** ntfy sends a keepalive every 45 s by default; silence past this means a dead connection. */
+    private static final long IDLE_TIMEOUT_MS = 150_000;
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
+    private static final long MIN_BACKOFF_MS = 1_000;
+    private static final long MAX_BACKOFF_MS = 60_000;
+    private static final String INITIAL_SINCE = "1h";
+    private static final int SEEN_IDS = 512;
 
-    private GatewayContext context;
-    private String serverUrl;
-    private String ackTopic;
-    private ScheduledExecutorService executor;
-    private LoggerEx logger;
-    private int reconnectTime = 250;
-    ObjectMapper mapper = new ObjectMapper();
-    KeyGenerator keyGenerator;
-    private SecretKey key;
-    private Cipher encryptionCipher;
-
-    public NtfyAckSubscriber(GatewayContext context, String profileName, String serverUrl, String topic) {
-
-        this.context = context;
-        this.serverUrl = serverUrl;
-        this.ackTopic = topic;
-        this.logger = LoggerEx.newBuilder().build(String.format("Ntfy.%s.AckSubscriber", profileName));
-
-        try {
-            keyGenerator = KeyGenerator.getInstance("AES");
-            keyGenerator.init(256);
-            key = keyGenerator.generateKey();
-        } catch (NoSuchAlgorithmException e) {
-            logger.error("Error creating key generator.", e);
+    private final GatewayContext context;
+    private final String streamBaseUrl;
+    private final String authorization;
+    private final AckTokens tokens;
+    private final LoggerEx logger;
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
+    private final Thread thread;
+    private final ScheduledExecutorService watchdog;
+    /** Recently handled message ids: a replay can deliver the same message twice in one stream. */
+    private final Set<String> seenIds = Collections.synchronizedSet(Collections.newSetFromMap(new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+            return size() > SEEN_IDS;
         }
+    }));
 
-        String streamUrl = String.format("%s/%s/json", serverUrl, ackTopic);
-        this.executor = Executors.newSingleThreadScheduledExecutor();
-        executor.execute(() -> {
-            while (!executor.isShutdown()) {
-                String charset = "UTF-8";
-                HttpURLConnection connection = null;
-                InputStream inputStream = null;
+    private volatile boolean running = true;
+    private volatile Session session;
+    private volatile String lastMessageId;
 
-                try {
-                    connection = getConnection(streamUrl);
-
-                    inputStream = connection.getInputStream();
-                    int responseCode = connection.getResponseCode();
-                    reconnectTime = 250;
-
-                    if (responseCode >= 200 && responseCode <= 299) {
-
-                        BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, charset));
-                        String line = reader.readLine();
-
-                        while (line != null) {
-                            ackAlarm(line);
-                            logger.trace(line);
-                            line = reader.readLine();
-                        }
-                    } else {
-                        handleNonSuccessResponse(connection);
-                    }
-                } catch (Exception e) {
-                    handleNonSuccessResponse(connection);
-                } finally {
-                    if (inputStream != null) {
-                        try {
-                            inputStream.close();
-                        } catch (IOException e) {
-                            logger.debug("Error closing stream", e);
-                        }
-                    }
-                }
-                logger.debugf("Sleeping for %s ms", reconnectTime);
-                try {
-                    Thread.sleep(reconnectTime);
-                } catch (InterruptedException e) {
-                }
-
-                if (reconnectTime < 256000) {
-                    NtfyAckSubscriber.this.reconnectTime = reconnectTime * 2;
-                }
-            }
+    public NtfyAckSubscriber(GatewayContext context, String profileName, String serverUrl, String topic,
+                             String username, String password, AckTokens tokens) {
+        this.context = context;
+        this.streamBaseUrl = NtfyClient.topicUrl(serverUrl, topic) + "/json";
+        this.authorization = NtfyClient.authorizationHeader(username, password).orElse(null);
+        this.tokens = tokens;
+        this.logger = LoggerEx.newBuilder().build(String.format("Ntfy.%s.AckSubscriber", profileName));
+        this.thread = new Thread(this::run, "ntfy-ack-" + profileName);
+        this.thread.setDaemon(true);
+        this.watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "ntfy-ack-watchdog-" + profileName);
+            t.setDaemon(true);
+            return t;
         });
     }
 
-    private void handleNonSuccessResponse(HttpURLConnection connection) {
-        int responseCode;
-        try {
-            responseCode = connection.getResponseCode();
-            String responseMessage = connection.getResponseMessage();
-            logger.errorf("Non-success response: %d -- %s", responseCode, responseMessage);
-        } catch (IOException e) {
-            logger.error("Error connecting to server", e);
+    public void start() {
+        thread.start();
+        watchdog.scheduleWithFixedDelay(this::checkIdle, 15, 15, TimeUnit.SECONDS);
+    }
+
+    /** Stops the subscriber and closes its connection. */
+    public void shutdown() {
+        running = false;
+        watchdog.shutdownNow();
+        Session s = session;
+        if (s != null) {
+            s.close(new CancellationException("shutdown"));
+        }
+        thread.interrupt();
+    }
+
+    /** Keepalives arrive regularly, so silence means a dead connection TCP has not noticed: force a reconnect. */
+    private void checkIdle() {
+        Session s = session;
+        if (s != null && s.streaming && System.currentTimeMillis() - s.lastActivity > IDLE_TIMEOUT_MS) {
+            logger.warnf("No data from the ack topic for %d s; reconnecting", IDLE_TIMEOUT_MS / 1000);
+            s.close(new IOException("idle timeout"));
         }
     }
 
-    private HttpURLConnection getConnection(String urlString)
-            throws IOException {
-        URL url = new URL(urlString);
-
-        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setReadTimeout(1000 * 60 * 60);
-        connection.setConnectTimeout(1000 * 10);
-
-        return connection;
-    }
-
-    public ScheduledExecutorService getExecutor() {
-        return this.executor;
-    }
-
-    private void ackAlarm(String text) {
-        final var json = text.toString();
-        try {
-            Message msg = mapper.readValue(json, Message.class);
-            if ("message".equals(msg.event)) {
-                String unencrypted = decrypt(msg.message);
-                AckMessage ack = AckMessage.fromNtfyMessage(unencrypted);
-                List<UUID> uuidToAck = new ArrayList<>();
-                uuidToAck.add(UUID.fromString(ack.event));
-
-                final var ackUser = new QualifiedPath.Builder().setProvider("default").setUser(ack.user).build();
-                PropertySet eventData = new PropertySetBuilder().set(CommonAlarmProperties.AckUser, ackUser).build();
-                context.getAlarmManager().acknowledgeBulk(uuidToAck, new EventData(eventData));
+    private void run() {
+        long backoff = MIN_BACKOFF_MS;
+        while (running) {
+            try {
+                if (stream()) {
+                    backoff = MIN_BACKOFF_MS;
+                }
+            } catch (InterruptedException e) {
+                // shutdown
+            } catch (Exception e) {
+                if (running) {
+                    logger.warnf("Ack stream lost: %s", e.toString());
+                }
+            } finally {
+                Session s = session;
+                if (s != null && s.streaming) {
+                    backoff = MIN_BACKOFF_MS;  // the connection was good; only consecutive failures back off
+                }
+                session = null;
             }
 
-        } catch (JsonProcessingException e) {
-            logger.error("Message not valid", e);
-        } catch (Exception e) {
-            logger.error("Something is wrong", e);
+            if (!running) {
+                break;
+            }
+            logger.debugf("Reconnecting in %d ms", backoff);
+            try {
+                Thread.sleep(backoff);
+            } catch (InterruptedException e) {
+                break;
+            }
+            backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+        }
+        logger.debug("Ack subscriber stopped");
+    }
+
+    /**
+     * Subscribes and waits until the stream ends, fails, or is closed. Returns true if the server accepted the
+     * subscription.
+     */
+    private boolean stream() throws Exception {
+        String since = lastMessageId != null ? lastMessageId : INITIAL_SINCE;
+        HttpRequest.Builder request = HttpRequest.newBuilder()
+                .uri(URI.create(streamBaseUrl + "?since=" + URLEncoder.encode(since, StandardCharsets.UTF_8)))
+                .timeout(CONNECT_TIMEOUT)  // applies until the response headers arrive
+                .GET();
+        if (authorization != null) {
+            request.header("Authorization", authorization);
+        }
+
+        Session s = new Session();
+        session = s;
+        if (!running) {
+            return false;
+        }
+
+        CompletableFuture<HttpResponse<Void>> response = http.sendAsync(request.build(), info -> {
+            if (info.statusCode() >= 200 && info.statusCode() <= 299) {
+                s.lastActivity = System.currentTimeMillis();
+                s.streaming = true;
+                return HttpResponse.BodySubscribers.fromLineSubscriber(s);
+            }
+            return HttpResponse.BodySubscribers.replacing(null);
+        });
+        response.whenComplete((r, ex) -> {
+            if (ex != null) {
+                s.done.completeExceptionally(ex);
+            } else {
+                s.done.complete(null);
+            }
+        });
+
+        try {
+            s.done.get();
+        } catch (InterruptedException e) {
+            s.close(e);
+            throw e;
+        } catch (ExecutionException e) {
+            if (!running || e.getCause() instanceof CancellationException) {
+                return s.streaming;
+            }
+            throw (e.getCause() instanceof Exception cause) ? cause : e;
+        }
+
+        if (response.isDone() && !response.isCompletedExceptionally()) {
+            int status = response.join().statusCode();
+            if (status < 200 || status > 299) {
+                String hint = status == 401 || status == 403
+                        ? " (check the profile's username/password or token can read the ack topic)" : "";
+                logger.errorf("Ack topic subscription refused: HTTP %d%s", status, hint);
+                return false;
+            }
+        }
+        logger.debug("Ack stream ended");
+        return s.streaming;
+    }
+
+    /** One connection's worth of stream state; {@link #close} cancels the subscription, closing the connection. */
+    private final class Session implements Flow.Subscriber<String> {
+        final CompletableFuture<Void> done = new CompletableFuture<>();
+        volatile Flow.Subscription subscription;
+        volatile boolean streaming;
+        volatile long lastActivity;
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            if (done.isDone()) {
+                subscription.cancel();
+            } else {
+                logger.debugf("Subscribed to ack topic (since=%s)", lastMessageId != null ? lastMessageId : INITIAL_SINCE);
+                subscription.request(Long.MAX_VALUE);
+            }
+        }
+
+        @Override
+        public void onNext(String line) {
+            if (done.isDone() || !running) {
+                return;
+            }
+            lastActivity = System.currentTimeMillis();
+            logger.trace(line);
+            try {
+                handleLine(line);
+            } catch (Exception e) {
+                logger.error("Error handling ack message", e);
+            }
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            done.completeExceptionally(t);
+        }
+
+        @Override
+        public void onComplete() {
+            done.complete(null);
+        }
+
+        void close(Throwable reason) {
+            done.completeExceptionally(reason);
+            Flow.Subscription sub = subscription;
+            if (sub != null) {
+                sub.cancel();
+            }
         }
     }
 
-    public String encrypt(String data) throws InvalidKeyException, NoSuchAlgorithmException,
-            NoSuchPaddingException, IllegalBlockSizeException, BadPaddingException {
-        byte[] dataInBytes = data.getBytes();
-        encryptionCipher = Cipher.getInstance("AES/GCM/NoPadding");
-        encryptionCipher.init(Cipher.ENCRYPT_MODE, key);
-        byte[] encryptedBytes = encryptionCipher.doFinal(dataInBytes);
-        return Base64.getEncoder().encodeToString(encryptedBytes);
-    }
+    private void handleLine(String line) {
+        JsonObject msg;
+        try {
+            msg = JsonParser.parseString(line).getAsJsonObject();
+        } catch (JsonParseException | IllegalStateException e) {
+            logger.warnf("Ignoring a line that is not a JSON object: %s", StringUtils.abbreviate(line, 200));
+            return;
+        }
+        if (!"message".equals(string(msg, "event"))) {
+            return;  // open, keepalive, message_clear, message_delete, poll_request
+        }
+        String id = string(msg, "id");
+        if (id != null) {
+            lastMessageId = id;
+            if (!seenIds.add(id)) {
+                return;
+            }
+        }
 
-    private String decrypt(String encryptedData) throws NoSuchAlgorithmException, NoSuchPaddingException,
-            InvalidKeyException, InvalidAlgorithmParameterException, IllegalBlockSizeException, BadPaddingException {
-        byte[] dataInBytes = Base64.getDecoder().decode(encryptedData);
-        Cipher decryptionCipher = Cipher.getInstance("AES/GCM/NoPadding");
-        GCMParameterSpec spec = new GCMParameterSpec(128, encryptionCipher.getIV());
-        decryptionCipher.init(Cipher.DECRYPT_MODE, key, spec);
-        byte[] decryptedBytes = decryptionCipher.doFinal(dataInBytes);
-        return new String(decryptedBytes);
-    }
+        String body = StringUtils.trimToEmpty(string(msg, "message"));
+        var token = tokens.verify(body);
+        if (token.isEmpty()) {
+            logger.debugf("Ignoring message %s: not a valid ack", id);
+            return;
+        }
 
-    @JsonAutoDetect(fieldVisibility = Visibility.ANY)
-    private static class Message {
-        String id;
-        Long time;
-        String event;
-        String topic;
-        String title;
-        String message;
-
-        public Message() {
+        var ack = token.get();
+        PropertySet eventData = new PropertySetBuilder().set(CommonAlarmProperties.AckUser, ack.user()).build();
+        // acknowledgeBulk returns the events it could NOT acknowledge (already acked, cleared away, or unknown).
+        Set<UUID> notAcked = context.getAlarmManager().acknowledgeBulk(ack.events(), new EventData(eventData));
+        int failed = notAcked == null ? 0 : notAcked.size();
+        int acked = ack.events().size() - failed;
+        if (acked > 0) {
+            logger.infof("Acknowledged %d alarm event(s) for %s (message %s)", acked, ack.user(), id);
+        }
+        if (failed > 0) {
+            logger.debugf("%d event(s) not acknowledged for %s (already acked or no longer live): %s",
+                    failed, ack.user(), notAcked);
         }
     }
 
-    @JsonAutoDetect(fieldVisibility = Visibility.ANY)
-    public static class AckMessage {
-        String event, user;
-        static String delimiter = ";";
-
-        public static AckMessage fromNtfyMessage(String msg) {
-            final String[] parts = msg.split(";");
-            return new AckMessage(parts[0], parts[1]);
-        }
-
-        public AckMessage(String event, String user) {
-            this.event = event;
-            this.user = user;
-        }
-
-        public static String toString(String event, String user) {
-            return String.format("%s%s%s", event, delimiter, user);
-        }
+    private static String string(JsonObject obj, String member) {
+        JsonElement e = obj.get(member);
+        return e == null || e.isJsonNull() || !e.isJsonPrimitive() ? null : e.getAsString();
     }
 }

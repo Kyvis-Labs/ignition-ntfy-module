@@ -6,9 +6,8 @@ import com.inductiveautomation.ignition.common.rpc.proto.ProtoRpcSerializer;
 
 @RpcInterface(packageId = "ntfy-scripting")
 public interface NtfyClientScripts {
-    boolean sendMessage(String serverUrl, String topic, String message, String title, String tags,
-                        String priority, String clickAction, String attach, String actions, String icon,
-                        String username, String password);
+    /** messageJson is an {@link com.kyvislabs.ntfy.common.NtfyMessage} serialized with Gson. */
+    boolean send(String profile, String serverUrl, String username, String password, String messageJson);
 
     RpcSerializer SERIALIZER = ProtoRpcSerializer.newBuilder().build();
 }

@@ -13,14 +13,40 @@ Getting Started
 ---------------
 
 1. Download the latest version module (.modl) from [releases](https://github.com/Kyvis-Labs/ignition-ntfy-module/releases)
-2. Install the module into Ignition 8.1+
+2. Install the module into Ignition 8.3+ (use the `8.1` branch for 8.1)
 3. Add a new alarm notification profile in the Gateway configuration section (under Alarming > Notification)
 4. Select ntfy Notification
 5. Enter your ntfy base URL (see below for more details)
-6. Add your ntfy api token to the user's contact info
+6. If your server requires login, enter credentials under Authentication (see below), and add an `ntfy Topic` contact info to each user
 7. Ensure your user is in the on-call roster
 8. Use the ntfy profile in your alarm notification pipeline
 9. Enjoy!
+
+Authentication
+---------------
+
+The profile's Authentication settings are used both to publish notifications and to subscribe to the acknowledgement topic.
+
+* **Username + password:** sent as HTTP Basic auth.
+* **Access token:** leave Username blank and put the token (`tk_...`) in Password; it is sent as `Authorization: Bearer`.
+
+A failed publish (wrong credentials, no access to the topic, rate limited) is logged with the server's response and recorded as `FAILURE` in the audit profile.
+
+Acknowledging Alarms
+---------------
+
+Set an **Acknowledgement Topic** on the profile to add an `Ack Alarm` button to every notification. Pressing it acknowledges every alarm in that notification (all of them, for a consolidated notification), as the user the notification was sent to.
+
+The phone posts the button without credentials, so on a server with access control the ack topic must be writable by everyone, and readable by the profile's user. Write-only is enough:
+
+```
+ntfy access everyone <ack-topic> write-only
+ntfy access <gateway-user> <ack-topic> read-only
+```
+
+This is safe because each button carries a token signed by the gateway (HMAC-SHA256), naming the alarm events and the user, and valid for 30 days. Anything else posted to the topic is ignored. The signing key is generated on first use and kept in the module's local config directory on the gateway (`ack-hmac.key`), so buttons keep working across profile edits and gateway restarts. Deleting the file invalidates every outstanding button.
+
+The gateway subscribes to the topic continuously. If it was disconnected, it replays the last hour of acks when it reconnects, so an ack pressed during a gateway restart is still applied.
 
 User Contact Info
 ---------------
@@ -34,7 +60,7 @@ Make sure to set the contact info for each user you want to notify.
 Notification Block Properties
 ---------------
 
-The profile has 5 properties you can set in the notification block in the alarm notification pipeline:
+The profile has these properties in the notification block of an alarm notification pipeline:
 
 | Property            | Description                                                                                |
 | :-------------------| :------------------------------------------------------------------------------------------|
@@ -45,7 +71,14 @@ The profile has 5 properties you can set in the notification block in the alarm 
 | `Tags`              | Informative tags or emojis to add to the notification.                                     |
 | `Click Action`      | The URL to open when the notification is clicked.                                          |
 | `Actions`           | Buttons to add to allow interaction with the notification.                                 |
+| `Markdown`          | Render the message as Markdown.                                                            |
+| `Attach`            | URL of a file to attach.                                                                   |
+| `Attachment Filename` | File name shown for the attachment (only sent together with `Attach`).                   |
 | `Icon`              | Adds an icon to the notification. (Android Only)                                           |
+| `Also E-mail`       | E-mail address (or `yes` for the publishing user's verified address) to also e-mail the message to. Needs SMTP on the ntfy server. |
+| `Also Phone Call`   | Phone number (or `yes`) to also call. Needs Twilio on the ntfy server.                     |
+| `Update In Place`   | Default yes. Uses the alarm event's ID as the ntfy sequence ID, so later notifications about the same event (cleared, acknowledged) replace this one instead of stacking. |
+| `Clear On Ack`      | Default yes. When the alarm is acknowledged anywhere (the Ack button, Perspective, Vision, a script), the notification is dismissed on every phone it went to. Needs `Update In Place`. |
 | `Test Mode`         | Test mode. When true the message is not sent to ntfy but logged in the console.            |
 
 ### `Message`
@@ -87,7 +120,7 @@ The `Click Action` defines which URL to open when a notification is clicked.  Mo
 ### `Actions`
 The `Actions` property adds buttons to notifications, allowing for direct interaction with the notification.  More information about this functionality can be found [here](https://docs.ntfy.sh/publish/#action-buttons)
 
-This functionality will change in the near future, as we will be adding the ability to acknowledge alarms via this functionality.  For the time being, please only add two action buttons, as there is a maximum of three and we will be utilizing one for acknowledging alarms.
+ntfy shows at most three buttons. When an Acknowledgement Topic is set, the `Ack Alarm` button takes the first slot, so only the first two of your actions are shown.
 
 #### Example
 ```view, Open Kyvis Labs, https://www.kyvislabs.com, clear=true```
@@ -106,14 +139,39 @@ The `Icon` property will allow for including an icon that will show beside the n
 ### `Test Mode`
 The `Test Mode` property defines the whether or not to run in test mode. If false, the message is sent normally. If true, the message will only be logged through the Ignition console.
 
+### `Update In Place` and `Clear On Ack`
+Both apply to notifications about a single alarm event; a consolidated (throttled) notification is sent as a new notification each time. Clear On Ack remembers in memory which topics an event went to, for up to 7 days, so an acknowledgement after a gateway restart does not clear older notifications (the Ack button still dismisses the copy it was pressed on).
+
+### Delivery and retries
+Each of a user's topics is published in parallel. A publish that fails with a network error, HTTP 429 or a 5xx is retried twice, honouring the server's `Retry-After`. Every other failure (bad credentials, no access to the topic) is logged with the server's reason and audited as `FAILURE`.
+
+Scripting
+---------------
+
+`system.ntfy.sendMessage` is available in gateway, Vision client and Designer scope; clients publish through the gateway.
+
+```python
+# Through a running ntfy notification profile: uses the profile's server URL and credentials.
+system.ntfy.sendMessage(profile='ntfy', topic='alerts', message='**Pump 3** tripped', title='Pump 3', markdown=True, priority='high')
+
+# Directly, with a server URL (and optionally username/password, or a token with a blank username).
+system.ntfy.sendMessage(serverUrl='https://ntfy.example.com', topic='alerts', message='Hello', password='tk_...')
+```
+
+Keyword arguments: `serverUrl`, `topic`, `message`, `title`, `tags`, `priority`, `clickAction`, `attach`, `actions`, `icon`, `username`, `password`, `profile`, `markdown`, `filename`, `email`, `call`, `delay`, `sequenceId`. The first twelve keep their original positional order. Returns `True` if the server accepted the message.
+
 Tag Alarm Properties
 ---------------
 
-The module provides 3 additional alarm properties on each alarm.  They allow per alarm customization of the message.  If a property is set, it overrides the notification block setting.  The property value is dynamic using Ignition's Expression language.
+The module provides additional alarm properties on each alarm.  They allow per alarm customization of the message.  If a property is set, it overrides the notification block setting.  The property value is dynamic using Ignition's Expression language.
 
 | Property           | Description                                                                                                                        |
 | :------------------| :----------------------------------------------------------------------------------------------------------------------------------|
 | Custom Title       | If specified, will be used for the ntfy message title. If blank, the title defined in the notification block will be used.       |
 | Custom Message     | If specified, will be used for the ntfy message body. If blank, the message defined in the notification block will be used.      |
 | Custom Priority    | If specified, will be used for the ntfy message priority. If blank, the priority defined in the notification block will be used. |
-| Custom Tags    | If specified, will be used for the ntfy message tags. If blank, the priority defined in the notification block will be used. |
+| Custom Tags        | If specified, will be used for the ntfy message tags. If blank, the tags defined in the notification block will be used. |
+| Custom Click Action | If specified, overrides the block's Click Action. |
+| Custom Attach Link | If specified, overrides the block's Attach. |
+| Custom Actions     | If specified, overrides the block's Actions. |
+| Custom Icon        | If specified, overrides the block's Icon. |

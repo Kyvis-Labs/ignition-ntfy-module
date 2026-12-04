@@ -1,10 +1,15 @@
 package com.kyvislabs.ntfy.client;
 
+import com.google.gson.Gson;
 import com.inductiveautomation.ignition.client.gateway_interface.GatewayConnection;
+import com.kyvislabs.ntfy.common.NtfyMessage;
 import com.kyvislabs.ntfy.common.scripting.AbstractScriptModule;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientScripts;
 
+/** Client and Designer scope: everything is published by the gateway, over RPC. */
 public class ClientScriptModule extends AbstractScriptModule {
+
+    private static final Gson GSON = new Gson();
 
     private static final NtfyClientScripts RPC = GatewayConnection.getRpcInterface(
             NtfyClientScripts.SERIALIZER,
@@ -13,10 +18,8 @@ public class ClientScriptModule extends AbstractScriptModule {
     );
 
     @Override
-    protected boolean sendMessageImpl(String serverUrl, String topic, String message, String title,
-            String tags, String priority, String clickAction, String attach, String actions, String icon,
-            String username, String password) {
-        return RPC.sendMessage(serverUrl, topic, message, title, tags, priority, clickAction, attach,
-                actions, icon, username, password);
+    protected boolean sendImpl(String profile, String serverUrl, String username, String password,
+                               NtfyMessage message) {
+        return RPC.send(profile, serverUrl, username, password, GSON.toJson(message));
     }
 }
