@@ -15,6 +15,7 @@ import com.inductiveautomation.ignition.gateway.rpc.GatewayRpcImplementation;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientImpl;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientScripts;
 import com.kyvislabs.ntfy.gateway.profile.AckTokens;
+import com.kyvislabs.ntfy.gateway.profile.LegacySettingsEncoder;
 import com.kyvislabs.ntfy.gateway.profile.NtfyNotificationExtensionPoint;
 import com.kyvislabs.ntfy.gateway.profile.NtfyNotificationProfileSettings;
 import com.kyvislabs.ntfy.gateway.profile.NtfyProfiles;
@@ -79,6 +80,7 @@ public class GatewayHook extends AbstractGatewayModuleHook {
                 .profileMeta(AlarmNotificationProfileRecord.META)
                 .settingsRecordForeignKey(NtfyNotificationProfileSettings.Profile)
                 .settingsMeta(NtfyNotificationProfileSettings.META)
+                .withSettingsEncoder(new LegacySettingsEncoder())
                 .build()
         );
     }

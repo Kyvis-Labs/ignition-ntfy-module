@@ -20,6 +20,8 @@ Getting Started
 6. If your server requires login, enter credentials under Authentication (see below), and add an `ntfy Topic` contact info to each user
 7. Ensure your user is in the on-call roster
 8. Use the ntfy profile in your alarm notification pipeline
+
+Upgrading from 8.1: install this module on the 8.3 gateway before restoring the 8.1 backup (or before the in-place upgrade). The ntfy profiles are migrated with their username, password (stored as an encrypted secret) and audit profile. Ack buttons on notifications sent by the 8.1 module stop working after the upgrade.
 9. Enjoy!
 
 Authentication
