@@ -150,7 +150,9 @@ The `Icon` property will allow for including an icon that will show beside the n
 The `Test Mode` property defines the whether or not to run in test mode. If false, the message is sent normally. If true, the message will only be logged through the Ignition console.
 
 ### `Update In Place` and `Clear On Ack`
-Both apply to notifications about a single alarm event; a consolidated (throttled) notification is sent as a new notification each time. Clear On Ack remembers in memory which topics an event went to, for up to 7 days, so an acknowledgement after a gateway restart does not clear older notifications (the Ack button still dismisses the copy it was pressed on).
+Both apply to notifications about a single alarm event; a consolidated (throttled) notification is sent as a new notification each time.
+
+Clear On Ack remembers which topics each event went to, for up to 7 days, in `data/config/local/com.kyvislabs.ntfy/clear-on-ack/` (one file per profile), so it survives a gateway or profile restart. After a restart it checks the remembered events: one acknowledged while the profile was stopped is cleared about 30 seconds after start. A notification is also cleared when its alarm no longer exists five minutes later, for example because the tag was deleted, since it can no longer be acknowledged.
 
 ### Delivery and retries
 Each of a user's topics is published in parallel. A publish that fails with a network error, HTTP 429 or a 5xx is retried twice, honouring the server's `Retry-After`. Every other failure (bad credentials, no access to the topic) is logged with the server's reason and audited as `FAILURE`.

@@ -31,10 +31,12 @@ import com.inductiveautomation.ignition.gateway.secrets.SecretConfig;
 import com.kyvislabs.ntfy.common.NtfyClient;
 import com.kyvislabs.ntfy.common.NtfyMessage;
 import com.kyvislabs.ntfy.common.scripting.AbstractScriptModule.SequenceAction;
+import com.kyvislabs.ntfy.gateway.GatewayHook;
 
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.MDC;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
@@ -43,8 +45,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static com.kyvislabs.ntfy.gateway.profile.NtfyNotificationExtensionPoint.NTFY;
@@ -68,7 +70,7 @@ public class NtfyNotificationProfile implements AlarmNotificationProfile {
     private final String ackTopic;
     private final String username;
     private final String password;
-    private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService executor = newExecutor();
     private volatile ProfileStatus profileStatus = ProfileStatus.UNKNOWN;
     private final LoggerEx log;
     private NtfyAckSubscriber ackSubscriber;
@@ -100,7 +102,23 @@ public class NtfyNotificationProfile implements AlarmNotificationProfile {
         this.password = resolvedPassword;
         this.auditProfileName = settingsRecord.auditProfileName();
         this.log = LoggerEx.newBuilder().build(String.format("Ntfy.%s.Profile", this.profileName));
-        this.clearTracker = new ClearOnAckTracker(context, log, this::clearNotifications);
+        this.clearTracker = new ClearOnAckTracker(context, log, this::clearNotifications,
+                clearOnAckFile(context, profileName), executor);
+    }
+
+    /** One thread; delayed one-off tasks (saves, post-restart checks) are dropped on shutdown, not waited for. */
+    private static ScheduledExecutorService newExecutor() {
+        ScheduledThreadPoolExecutor e = new ScheduledThreadPoolExecutor(1);
+        e.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        return e;
+    }
+
+    /** One file per profile name, in the module's local config directory. */
+    private static Path clearOnAckFile(GatewayContext context, String profileName) {
+        String safe = profileName.replaceAll("[^A-Za-z0-9_-]", "_");
+        String hash = Integer.toHexString(profileName.hashCode());
+        return context.getSystemManager().getModuleConfigLocalDir(GatewayHook.MODULE_ID)
+                .resolve("clear-on-ack").resolve(safe + "-" + hash + ".json");
     }
 
     @Override
@@ -162,6 +180,7 @@ public class NtfyNotificationProfile implements AlarmNotificationProfile {
     @Override
     public void onStartup() {
         profileStatus = ProfileStatus.STARTING;
+        clearTracker.restore();
         if (!StringUtils.isBlank(ackTopic)) {
             this.ackTokens = AckTokens.get(context);
             this.ackSubscriber = new NtfyAckSubscriber(context, profileName, serverUrl, ackTopic,
