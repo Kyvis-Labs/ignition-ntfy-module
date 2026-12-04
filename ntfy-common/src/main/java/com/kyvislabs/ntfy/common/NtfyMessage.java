@@ -14,6 +14,11 @@ public class NtfyMessage {
     public String click;
     public String attach;
     public String filename;
+    /**
+     * A file to upload as the attachment (PUT body). The server must have attachments enabled (attachment-cache-dir
+     * and base-url); its size limit defaults to 15 MB. Transient: RPC carries it separately, as base64.
+     */
+    public transient byte[] file;
     public String actions;
     public String icon;
     public boolean markdown;
@@ -50,6 +55,7 @@ public class NtfyMessage {
         m.click = click;
         m.attach = attach;
         m.filename = filename;
+        m.file = file;
         m.actions = actions;
         m.icon = icon;
         m.markdown = markdown;

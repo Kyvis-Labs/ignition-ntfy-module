@@ -3,9 +3,14 @@ package com.kyvislabs.ntfy.common.scripting;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import java.nio.charset.StandardCharsets;
+
 import org.python.core.Py;
+import org.python.core.PyByteArray;
 import org.python.core.PyDictionary;
 import org.python.core.PyObject;
+import org.python.core.PyString;
+import org.python.core.PyUnicode;
 
 import com.inductiveautomation.ignition.common.BundleUtil;
 import com.inductiveautomation.ignition.common.script.PyArgParser;
@@ -26,20 +31,21 @@ public abstract class AbstractScriptModule {
     /** Positional order is the original twelve, so existing positional calls keep working; new ones go last. */
     private static final String[] NAMES = {"serverUrl", "topic", "message", "title", "tags", "priority",
             "clickAction", "attach", "actions", "icon", "username", "password",
-            "profile", "markdown", "filename", "email", "call", "delay", "sequenceId"};
+            "profile", "markdown", "filename", "email", "call", "delay", "sequenceId", "file"};
     private static final Class<?>[] TYPES = {String.class, String.class, String.class, String.class, String.class,
             String.class, String.class, String.class, String.class, String.class, String.class, String.class,
-            String.class, Boolean.class, String.class, String.class, String.class, String.class, String.class};
+            String.class, Boolean.class, String.class, String.class, String.class, String.class, String.class,
+            Object.class};
 
     public Logger logger = LoggerFactory.getLogger("ntfy.scripting.client");
 
     @KeywordArgs(
         names = {"serverUrl", "topic", "message", "title", "tags", "priority", "clickAction", "attach", "actions",
                 "icon", "username", "password", "profile", "markdown", "filename", "email", "call", "delay",
-                "sequenceId"},
+                "sequenceId", "file"},
         types = {String.class, String.class, String.class, String.class, String.class, String.class, String.class,
                 String.class, String.class, String.class, String.class, String.class, String.class, Boolean.class,
-                String.class, String.class, String.class, String.class, String.class}
+                String.class, String.class, String.class, String.class, String.class, Object.class}
     )
     @JythonElement(docBundlePrefix = "AbstractScriptModule")
     public boolean sendMessage(PyObject[] pyArgs, String[] keywords) throws Exception {
@@ -52,10 +58,10 @@ public abstract class AbstractScriptModule {
     @KeywordArgs(
         names = {"serverUrl", "topic", "message", "title", "tags", "priority", "clickAction", "attach", "actions",
                 "icon", "username", "password", "profile", "markdown", "filename", "email", "call", "delay",
-                "sequenceId"},
+                "sequenceId", "file"},
         types = {String.class, String.class, String.class, String.class, String.class, String.class, String.class,
                 String.class, String.class, String.class, String.class, String.class, String.class, Boolean.class,
-                String.class, String.class, String.class, String.class, String.class}
+                String.class, String.class, String.class, String.class, String.class, Object.class}
     )
     @JythonElement(docBundlePrefix = "AbstractScriptModule")
     public PyDictionary publish(PyObject[] pyArgs, String[] keywords) throws Exception {
@@ -99,7 +105,11 @@ public abstract class AbstractScriptModule {
     }
 
     private static NtfyMessage message(PyArgParser args) {
-        NtfyMessage m = new NtfyMessage(args.requireString("topic"), args.requireString("message"));
+        byte[] file = args.getPyObject("file").map(AbstractScriptModule::bytes).orElse(null);
+        // With a file the message is optional: ntfy then says "You received a file: <name>".
+        NtfyMessage m = new NtfyMessage(args.requireString("topic"),
+                file == null ? args.requireString("message") : args.getString("message").orElse(""));
+        m.file = file;
         m.title = args.getString("title").orElse("");
         m.tags = args.getString("tags").orElse("");
         m.priority = args.getString("priority").orElse("");
@@ -114,6 +124,27 @@ public abstract class AbstractScriptModule {
         m.delay = args.getString("delay").orElse("");
         m.sequenceId = args.getString("sequenceId").orElse("");
         return m;
+    }
+
+    /** Bytes from system.file.readFileAsBytes (a Java byte[]), a bytearray, or a byte str; never unicode. */
+    static byte[] bytes(PyObject o) {
+        if (o == null || o == Py.None) {
+            return null;
+        }
+        if (o instanceof PyUnicode) {
+            throw Py.TypeError("file must be bytes (e.g. system.file.readFileAsBytes), not unicode");
+        }
+        if (o instanceof PyString s) {
+            return s.toBytes();
+        }
+        if (o instanceof PyByteArray b) {
+            return b.asString().getBytes(StandardCharsets.ISO_8859_1);
+        }
+        Object j = o.__tojava__(byte[].class);
+        if (j instanceof byte[] b) {
+            return b;
+        }
+        throw Py.TypeError("file must be bytes (e.g. system.file.readFileAsBytes), not " + o.getType().getName());
     }
 
     private static PyDictionary toDict(NtfyClient.Result r) {

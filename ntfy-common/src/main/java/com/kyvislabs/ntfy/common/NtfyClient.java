@@ -30,6 +30,8 @@ public class NtfyClient {
     public static final int MAX_ACTIONS = 3;
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    /** A file upload may take a while on a slow uplink. */
+    private static final Duration UPLOAD_TIMEOUT = Duration.ofSeconds(120);
     /** Attempts per publish, including the first. */
     private static final int MAX_ATTEMPTS = 3;
     private static final long MAX_RETRY_DELAY_S = 30;
@@ -67,7 +69,7 @@ public class NtfyClient {
         try {
             request = buildPublish(serverUrl, msg, username, password);
         } catch (Exception e) {
-            logger.error("Unable to build the message to topic '{}'", msg.topic, e);
+            logger.error("Unable to build the message to topic '{}': {}", msg.topic, e.getMessage());
             return CompletableFuture.completedFuture(Result.failed(e.toString()));
         }
         return attempt(request, 1, "message to topic '" + msg.topic + "'");
@@ -250,9 +252,24 @@ public class NtfyClient {
     private static HttpRequest buildPublish(String serverUrl, NtfyMessage msg, String username, String password) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(topicUrl(serverUrl, msg.topic)))
-                .header("Content-Type", "text/plain; charset=utf-8")
-                .timeout(TIMEOUT)
-                .POST(HttpRequest.BodyPublishers.ofString(msg.message == null ? "" : msg.message, StandardCharsets.UTF_8));
+                .timeout(msg.file == null ? TIMEOUT : UPLOAD_TIMEOUT);
+        if (msg.file != null) {
+            if (StringUtils.isNotBlank(msg.attach)) {
+                throw new IllegalArgumentException("give either a file or an attach URL, not both");
+            }
+            // The body is the file, so the text travels in a header; ntfy turns a literal \n back into a newline.
+            builder.header("Content-Type", "application/octet-stream")
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(msg.file));
+            if (msg.message != null) {
+                setHeader(builder, "X-Message", msg.message.replace("\r\n", "\n").replace("\n", "\\n"));
+            }
+            // Always named: without a name, a small UTF-8 file would be taken as the message text.
+            builder.header("X-Filename", headerValue(StringUtils.defaultIfBlank(msg.filename, "attachment")));
+        } else {
+            builder.header("Content-Type", "text/plain; charset=utf-8")
+                    .POST(HttpRequest.BodyPublishers.ofString(msg.message == null ? "" : msg.message,
+                            StandardCharsets.UTF_8));
+        }
 
         authorizationHeader(username, password).ifPresent(value -> builder.header("Authorization", value));
 
@@ -262,7 +279,7 @@ public class NtfyClient {
         setHeader(builder, "X-Priority", msg.priority);
         setHeader(builder, "X-Click", msg.click);
         setHeader(builder, "X-Attach", msg.attach);
-        if (StringUtils.isNotBlank(msg.attach)) {
+        if (msg.file == null && StringUtils.isNotBlank(msg.attach)) {
             // Only with Attach: on its own, Filename makes ntfy store the message BODY as a file attachment.
             setHeader(builder, "X-Filename", msg.filename);
         }

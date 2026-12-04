@@ -168,7 +168,14 @@ system.ntfy.sendMessage(profile='ntfy', topic='alerts', message='**Pump 3** trip
 system.ntfy.sendMessage(serverUrl='https://ntfy.example.com', topic='alerts', message='Hello', password='tk_...')
 ```
 
-Keyword arguments: `serverUrl`, `topic`, `message`, `title`, `tags`, `priority`, `clickAction`, `attach`, `actions`, `icon`, `username`, `password`, `profile`, `markdown`, `filename`, `email`, `call`, `delay`, `sequenceId`. The first twelve keep their original positional order. Returns `True` if the server accepted the message.
+Keyword arguments: `serverUrl`, `topic`, `message`, `title`, `tags`, `priority`, `clickAction`, `attach`, `actions`, `icon`, `username`, `password`, `profile`, `markdown`, `filename`, `email`, `call`, `delay`, `sequenceId`, `file`. The first twelve keep their original positional order. Returns `True` if the server accepted the message.
+
+`file` uploads the attachment itself instead of linking to it with `attach`. Pass bytes, for example from `system.file.readFileAsBytes`, and a `filename`; the phone shows images inline. With a file, `message` is optional (ntfy then says "You received a file: ..."). The ntfy server must have attachments enabled (`attachment-cache-dir` and `base-url`), and it rejects files over its limit, 15 MB by default, with HTTP 413.
+
+```python
+snap = system.file.readFileAsBytes('/var/snapshots/door.jpg')
+system.ntfy.publish(profile='ntfy', topic='door', title='Doorbell', message='Someone is at the door', file=snap, filename='doorbell.jpg')
+```
 
 `delay` accepts a duration (`30m`, `2h`), a time of day (`9am`, `17:30`), a Unix timestamp, a natural phrase (`tomorrow, 8am`) or an RFC 3339 time (`2026-12-24T08:00:00-06:00`). By default ntfy accepts 10 seconds to 3 days ahead. Times of day are read in the ntfy server's time zone, and a delayed message can't also use `email` or `call`.
 

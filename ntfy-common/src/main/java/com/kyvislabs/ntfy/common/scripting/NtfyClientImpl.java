@@ -1,6 +1,5 @@
 package com.kyvislabs.ntfy.common.scripting;
 
-import com.google.gson.Gson;
 import com.kyvislabs.ntfy.common.NtfyClient;
 import com.kyvislabs.ntfy.common.NtfyMessage;
 import org.apache.commons.lang3.StringUtils;
@@ -16,8 +15,6 @@ public class NtfyClientImpl extends AbstractScriptModule implements NtfyClientSc
         /** @throws IllegalArgumentException if no running ntfy profile has that name */
         NtfyClient.Result sequence(String profile, SequenceAction action, String topic, String sequenceId);
     }
-
-    private static final Gson GSON = new Gson();
 
     private final NtfyClient client = new NtfyClient();
     private final Profiles profiles;
@@ -51,7 +48,7 @@ public class NtfyClientImpl extends AbstractScriptModule implements NtfyClientSc
     @Override
     public String publish(String profile, String serverUrl, String username, String password, String messageJson) {
         return RpcJson.toJson(publishImpl(profile, serverUrl, username, password,
-                GSON.fromJson(messageJson, NtfyMessage.class)));
+                RpcJson.messageFromJson(messageJson)));
     }
 
     @Override
