@@ -122,7 +122,7 @@ public final class AckTokens {
             }
             return Optional.of(new AckToken(events, user));
         } catch (IllegalArgumentException | IOException e) {
-            LOG.warn("Ignoring a malformed ack", e);
+            LOG.warn("Ignoring a malformed ack: {}", e.toString());
             return Optional.empty();
         }
     }
