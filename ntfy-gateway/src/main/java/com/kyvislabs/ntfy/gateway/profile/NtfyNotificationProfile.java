@@ -44,6 +44,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static com.kyvislabs.ntfy.gateway.profile.NtfyNotificationExtensionPoint.NTFY;
 
@@ -73,6 +74,7 @@ public class NtfyNotificationProfile implements AlarmNotificationProfile {
     private AckTokens ackTokens;
     private final NtfyClient ntfyClient = new NtfyClient();
     private final ClearOnAckTracker clearTracker;
+    private static final long HEALTH_INTERVAL_S = 60;
 
     private Map<String, String> contextMap;
 
@@ -158,14 +160,46 @@ public class NtfyNotificationProfile implements AlarmNotificationProfile {
 
     @Override
     public void onStartup() {
-        profileStatus = ProfileStatus.RUNNING;
+        profileStatus = ProfileStatus.STARTING;
         if (!StringUtils.isBlank(ackTopic)) {
             this.ackTokens = AckTokens.get(context);
             this.ackSubscriber = new NtfyAckSubscriber(context, profileName, serverUrl, ackTopic,
-                    username, password, ackTokens);
+                    username, password, ackTokens, this::auditAck);
             this.ackSubscriber.start();
         }
         NtfyProfiles.register(this);
+        executor.scheduleWithFixedDelay(this::checkHealth, 0, HEALTH_INTERVAL_S, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Profile status follows the server: RUNNING while it answers and accepts the credentials, ERRORED with the
+     * reason otherwise. Only changes are logged.
+     */
+    private void checkHealth() {
+        // Async: never hold the profile's executor, which also evaluates notifications.
+        ntfyClient.checkAsync(serverUrl, username, password).thenAccept(r -> {
+            ProfileStatus previous = profileStatus;
+            if (r.success()) {
+                if (previous.getState() == ProfileStatus.ERRORED.getState()) {
+                    log.infof("ntfy server %s is reachable again", serverUrl);
+                }
+                profileStatus = ProfileStatus.RUNNING;
+            } else {
+                if (previous.getState() != ProfileStatus.ERRORED.getState()
+                        || !r.error().equals(previous.getErrorDetails())) {
+                    log.warnf("ntfy server %s: %s", serverUrl, r.error());
+                }
+                profileStatus = new ProfileStatus(ProfileStatus.ERRORED.getState(),
+                        ProfileStatus.ERRORED.getMessage(), r.error());
+            }
+        });
+    }
+
+    /** Audit record for each alarm event acknowledged through the ntfy Ack button. */
+    private void auditAck(AckTokens.AckToken token, List<UUID> acked) {
+        for (UUID event : acked) {
+            writeAudit("Ntfy acknowledgement", "evt:" + event, token.user().toString(), true);
+        }
     }
 
     /** Publishes with this profile's server and credentials; used by system.ntfy.sendMessage(profile=...). */
@@ -287,31 +321,36 @@ public class NtfyNotificationProfile implements AlarmNotificationProfile {
     }
 
     private void audit(boolean success, String eventDesc, NotificationContext notificationContext) {
-        if (!StringUtils.isBlank(auditProfileName)) {
-            try {
-                AuditProfile p = context.getAuditManager().getProfile(auditProfileName);
-                if (p == null) {
-                    return;
-                }
-                for (AlarmEvent event : notificationContext.getAlarmEvents()) {
-                    AuditRecord r = new AuditRecordBuilder()
-                            .setAction(eventDesc)
-                            .setActionTarget(
-                                    event.getSource().extend(WellKnownPathTypes.Event, event.getId().toString())
-                                            .toString())
-                            .setActionValue(success ? "SUCCESS" : "FAILURE")
-                            .setActor(notificationContext.getUser().getPath().toString())
-                            .setActorHost(profileName)
-                            .setOriginatingContext(ApplicationScope.GATEWAY)
-                            .setOriginatingSystem("Alarming")
-                            .setStatusCode(success ? DataQuality.GOOD_DATA.getIntValue() : 0)
-                            .setTimestamp(new Date())
-                            .build();
-                    p.audit(r);
-                }
-            } catch (Exception e) {
-                log.error("Error auditing event.", e);
+        for (AlarmEvent event : notificationContext.getAlarmEvents()) {
+            writeAudit(eventDesc,
+                    event.getSource().extend(WellKnownPathTypes.Event, event.getId().toString()).toString(),
+                    notificationContext.getUser().getPath().toString(), success);
+        }
+    }
+
+    private void writeAudit(String action, String target, String actor, boolean success) {
+        if (StringUtils.isBlank(auditProfileName)) {
+            return;
+        }
+        try {
+            AuditProfile p = context.getAuditManager().getProfile(auditProfileName);
+            if (p == null) {
+                return;
             }
+            AuditRecord r = new AuditRecordBuilder()
+                    .setAction(action)
+                    .setActionTarget(target)
+                    .setActionValue(success ? "SUCCESS" : "FAILURE")
+                    .setActor(actor)
+                    .setActorHost(profileName)
+                    .setOriginatingContext(ApplicationScope.GATEWAY)
+                    .setOriginatingSystem("Alarming")
+                    .setStatusCode(success ? DataQuality.GOOD_DATA.getIntValue() : 0)
+                    .setTimestamp(new Date())
+                    .build();
+            p.audit(r);
+        } catch (Exception e) {
+            log.error("Error auditing event.", e);
         }
     }
 

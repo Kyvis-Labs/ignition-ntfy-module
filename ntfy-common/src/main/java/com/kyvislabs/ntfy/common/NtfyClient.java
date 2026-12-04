@@ -78,6 +78,40 @@ public class NtfyClient {
         return attempt(request, 1, "clear of " + sequenceId + " on topic '" + topic + "'");
     }
 
+    /**
+     * Checks that the server answers and accepts the credentials: {@code GET /v1/health} with the same
+     * Authorization as a publish (ntfy rejects bad credentials there with 401). No retries. A 404 is treated as
+     * healthy (a server too old to have the endpoint). Never completes exceptionally.
+     */
+    public CompletableFuture<Result> checkAsync(String serverUrl, String username, String password) {
+        HttpRequest request;
+        try {
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(StringUtils.stripEnd(StringUtils.trimToEmpty(serverUrl), "/") + "/v1/health"))
+                    .timeout(TIMEOUT)
+                    .GET();
+            authorizationHeader(username, password).ifPresent(v -> b.header("Authorization", v));
+            request = b.build();
+        } catch (Exception e) {
+            return CompletableFuture.completedFuture(Result.failed("invalid server URL: " + e.getMessage()));
+        }
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .handle((response, error) -> {
+                    if (error != null) {
+                        Throwable cause = error instanceof CompletionException && error.getCause() != null
+                                ? error.getCause() : error;
+                        return Result.failed("unreachable: " + cause);
+                    }
+                    int status = response.statusCode();
+                    if ((status >= 200 && status < 300) || status == 404) {
+                        return new Result(true, status, null);
+                    }
+                    String why = status == 401 || status == 403 ? "credentials rejected" : "unexpected response";
+                    return new Result(false, status, why + ": HTTP " + status + " "
+                            + StringUtils.abbreviate(StringUtils.normalizeSpace(response.body()), 200));
+                });
+    }
+
     /** Synchronous publish, kept for the scripting API. Returns true only on HTTP 2xx. Never throws. */
     public boolean sendMessage(String serverUrl, String topic, String message, String title, String tags, String priority, String clickAction, String attach, String actions, String icon, String username, String password) {
         NtfyMessage m = new NtfyMessage(topic, message);

@@ -32,6 +32,10 @@ The profile's Authentication settings are used both to publish notifications and
 
 A failed publish (wrong credentials, no access to the topic, rate limited) is logged with the server's response and recorded as `FAILURE` in the audit profile.
 
+The profile's status (Gateway > Alarming > Notification, and the gateway health checks) follows the server: every 60 seconds it calls ntfy's `/v1/health` with the profile's credentials, and shows **Errored** with the reason when the server is unreachable or rejects the credentials. The Server URL and Acknowledgement Topic are validated when the profile is saved.
+
+With an audit profile selected, every notification sent and every acknowledgement made through the ntfy `Ack Alarm` button is recorded (`Ntfy message to topic ...`, `Ntfy acknowledgement`).
+
 Acknowledging Alarms
 ---------------
 

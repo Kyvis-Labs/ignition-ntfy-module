@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -20,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -57,6 +59,8 @@ public class NtfyAckSubscriber {
     private final String streamBaseUrl;
     private final String authorization;
     private final AckTokens tokens;
+    /** Called with the token and the events actually acknowledged (may be null). */
+    private final BiConsumer<AckTokens.AckToken, List<UUID>> onAcked;
     private final LoggerEx logger;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
     private final Thread thread;
@@ -74,11 +78,13 @@ public class NtfyAckSubscriber {
     private volatile String lastMessageId;
 
     public NtfyAckSubscriber(GatewayContext context, String profileName, String serverUrl, String topic,
-                             String username, String password, AckTokens tokens) {
+                             String username, String password, AckTokens tokens,
+                             BiConsumer<AckTokens.AckToken, List<UUID>> onAcked) {
         this.context = context;
         this.streamBaseUrl = NtfyClient.topicUrl(serverUrl, topic) + "/json";
         this.authorization = NtfyClient.authorizationHeader(username, password).orElse(null);
         this.tokens = tokens;
+        this.onAcked = onAcked;
         this.logger = LoggerEx.newBuilder().build(String.format("Ntfy.%s.AckSubscriber", profileName));
         this.thread = new Thread(this::run, "ntfy-ack-" + profileName);
         this.thread.setDaemon(true);
@@ -291,10 +297,19 @@ public class NtfyAckSubscriber {
         PropertySet eventData = new PropertySetBuilder().set(CommonAlarmProperties.AckUser, ack.user()).build();
         // acknowledgeBulk returns the events it could NOT acknowledge (already acked, cleared away, or unknown).
         Set<UUID> notAcked = context.getAlarmManager().acknowledgeBulk(ack.events(), new EventData(eventData));
-        int failed = notAcked == null ? 0 : notAcked.size();
-        int acked = ack.events().size() - failed;
-        if (acked > 0) {
-            logger.infof("Acknowledged %d alarm event(s) for %s (message %s)", acked, ack.user(), id);
+        List<UUID> acked = ack.events().stream()
+                .filter(e -> notAcked == null || !notAcked.contains(e))
+                .toList();
+        int failed = ack.events().size() - acked.size();
+        if (!acked.isEmpty()) {
+            logger.infof("Acknowledged %d alarm event(s) for %s (message %s)", acked.size(), ack.user(), id);
+            if (onAcked != null) {
+                try {
+                    onAcked.accept(ack, acked);
+                } catch (Exception e) {
+                    logger.error("Error in ack callback", e);
+                }
+            }
         }
         if (failed > 0) {
             logger.debugf("%d event(s) not acknowledged for %s (already acked or no longer live): %s",
