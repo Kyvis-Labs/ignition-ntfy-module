@@ -14,7 +14,11 @@ import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.inductiveautomation.ignition.gateway.web.nav.ExtensionPointResourceForm;
 import com.inductiveautomation.ignition.gateway.web.nav.WebUiComponent;
 
+import java.net.URI;
 import java.util.Optional;
+import java.util.regex.Pattern;
+
+import org.apache.commons.lang3.StringUtils;
 
 public class NtfyNotificationExtensionPoint
         extends AlarmNotificationProfileExtensionPoint<NtfyNotificationProfileResource> {
@@ -57,6 +61,27 @@ public class NtfyNotificationExtensionPoint
     @Override
     protected void validate(NtfyNotificationProfileResource settings, ValidationErrors.Builder errors) {
         super.validate(settings, errors);
+        errors.requireNotBlank("serverUrl", settings.serverUrl());
+        if (StringUtils.isNotBlank(settings.serverUrl())) {
+            errors.checkField(isHttpUrl(settings.serverUrl()), "serverUrl",
+                    "Must be an http:// or https:// URL, e.g. https://ntfy.example.com");
+        }
+        if (StringUtils.isNotBlank(settings.ackTopic())) {
+            errors.checkField(TOPIC.matcher(settings.ackTopic().trim()).matches(), "ackTopic",
+                    "A topic is 1-64 characters of letters, digits, '-' and '_'");
+        }
+    }
+
+    private static final Pattern TOPIC = Pattern.compile("[-_A-Za-z0-9]{1,64}");
+
+    private static boolean isHttpUrl(String value) {
+        try {
+            URI uri = URI.create(value.trim());
+            return ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    && StringUtils.isNotBlank(uri.getHost());
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     @Override

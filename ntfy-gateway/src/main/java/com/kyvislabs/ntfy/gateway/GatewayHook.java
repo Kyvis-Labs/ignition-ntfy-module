@@ -14,8 +14,11 @@ import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.inductiveautomation.ignition.gateway.rpc.GatewayRpcImplementation;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientImpl;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientScripts;
+import com.kyvislabs.ntfy.gateway.profile.AckTokens;
+import com.kyvislabs.ntfy.gateway.profile.LegacySettingsEncoder;
 import com.kyvislabs.ntfy.gateway.profile.NtfyNotificationExtensionPoint;
 import com.kyvislabs.ntfy.gateway.profile.NtfyNotificationProfileSettings;
+import com.kyvislabs.ntfy.gateway.profile.NtfyProfiles;
 import com.kyvislabs.ntfy.gateway.profile.NtfyProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,7 +33,7 @@ public class GatewayHook extends AbstractGatewayModuleHook {
     private final Logger logger = LoggerFactory.getLogger("Ntfy.Gateway.Hook");
 
     private GatewayContext gatewayContext;
-    private final NtfyClientImpl ntfyClient = new NtfyClientImpl();
+    private final NtfyClientImpl ntfyClient = new NtfyClientImpl(NtfyProfiles.SCRIPTING);
 
     @Override
     public void setup(GatewayContext context) {
@@ -65,6 +68,7 @@ public class GatewayHook extends AbstractGatewayModuleHook {
     public void shutdown() {
         gatewayContext.getUserSourceManager().unregisterContactType(NTFY);
         BundleUtil.get().removeBundle("NtfyNotification");
+        AckTokens.reset();
     }
 
     @SuppressWarnings("deprecation")
@@ -76,6 +80,7 @@ public class GatewayHook extends AbstractGatewayModuleHook {
                 .profileMeta(AlarmNotificationProfileRecord.META)
                 .settingsRecordForeignKey(NtfyNotificationProfileSettings.Profile)
                 .settingsMeta(NtfyNotificationProfileSettings.META)
+                .withSettingsEncoder(new LegacySettingsEncoder())
                 .build()
         );
     }
