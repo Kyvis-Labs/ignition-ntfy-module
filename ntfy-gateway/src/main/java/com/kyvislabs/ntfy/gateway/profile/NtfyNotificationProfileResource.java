@@ -4,7 +4,7 @@ import com.inductiveautomation.ignition.gateway.dataroutes.openapi.annotations.*
 import com.inductiveautomation.ignition.gateway.secrets.SecretConfig;
 import com.inductiveautomation.ignition.gateway.web.nav.FormFieldType;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 
 public record NtfyNotificationProfileResource(
         @FormCategory("API Settings")
