@@ -6,7 +6,7 @@
 
     <groupId>com.kyvislabs.ntfy</groupId>
     <artifactId>ntfy</artifactId>
-    <version>8.3.4</version>
+    <version>9.0.0</version>
     <packaging>pom</packaging>
 
     <modules>
@@ -18,7 +18,7 @@
     </modules>
 
     <properties>
-        <ignition-platform-version>8.3.0</ignition-platform-version>
+        <ignition-platform-version>2027.2.0-beta2</ignition-platform-version>
         <ignition-sdk-version>${ignition-platform-version}</ignition-sdk-version>
         <module-name>ntfy Notification Module</module-name>
         <module-description>The module provides notifications through ntfy</module-description>

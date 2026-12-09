@@ -1,21 +1,16 @@
 package com.kyvislabs.ntfy.gateway;
 
-import com.inductiveautomation.ignition.alarming.notification.AlarmNotificationProfileConfig;
-import com.inductiveautomation.ignition.alarming.notification.AlarmNotificationProfileRecord;
 import com.inductiveautomation.ignition.common.BundleUtil;
 import com.inductiveautomation.ignition.common.licensing.LicenseState;
 import com.inductiveautomation.ignition.common.script.ScriptManager;
 import com.inductiveautomation.ignition.common.script.hints.PropertiesFileDocProvider;
 import com.inductiveautomation.ignition.gateway.config.ExtensionPoint;
-import com.inductiveautomation.ignition.gateway.config.migration.ExtensionPointRecordMigrationStrategy;
-import com.inductiveautomation.ignition.gateway.config.migration.IdbMigrationStrategy;
 import com.inductiveautomation.ignition.gateway.model.AbstractGatewayModuleHook;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.inductiveautomation.ignition.gateway.rpc.GatewayRpcImplementation;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientImpl;
 import com.kyvislabs.ntfy.common.scripting.NtfyClientScripts;
 import com.kyvislabs.ntfy.gateway.profile.NtfyNotificationExtensionPoint;
-import com.kyvislabs.ntfy.gateway.profile.NtfyNotificationProfileSettings;
 import com.kyvislabs.ntfy.gateway.profile.NtfyProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,19 +60,6 @@ public class GatewayHook extends AbstractGatewayModuleHook {
     public void shutdown() {
         gatewayContext.getUserSourceManager().unregisterContactType(NTFY);
         BundleUtil.get().removeBundle("NtfyNotification");
-    }
-
-    @SuppressWarnings("deprecation")
-    @Override
-    public List<IdbMigrationStrategy> getRecordMigrationStrategies() {
-        return List.of(ExtensionPointRecordMigrationStrategy
-                .newBuilder(NtfyNotificationExtensionPoint.TYPE_ID)
-                .resourceType(AlarmNotificationProfileConfig.RESOURCE_TYPE)
-                .profileMeta(AlarmNotificationProfileRecord.META)
-                .settingsRecordForeignKey(NtfyNotificationProfileSettings.Profile)
-                .settingsMeta(NtfyNotificationProfileSettings.META)
-                .build()
-        );
     }
 
     @Override
