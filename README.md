@@ -13,7 +13,7 @@ Getting Started
 ---------------
 
 1. Download the latest version module (.modl) from [releases](https://github.com/Kyvis-Labs/ignition-ntfy-module/releases)
-2. Install the module into Ignition 2027.2 (this branch; builds from `main` target Ignition 8.3, and the `8.1` branch targets 8.1)
+2. Install the module into Ignition 2027.2 (use the `8.3` branch for 8.3 and the `8.1` branch for 8.1)
 3. Add a new alarm notification profile in the Gateway configuration section (under Alarming > Notification)
 4. Select ntfy Notification
 5. Enter your ntfy base URL (see below for more details)
