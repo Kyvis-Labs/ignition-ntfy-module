@@ -43,3 +43,6 @@ build/
 .vscode/
 
 *.sh
+
+# Jython package cache written when running against the SDK jars
+.jython_cache/
