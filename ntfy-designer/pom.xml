@@ -6,7 +6,7 @@
     <parent>
         <artifactId>ntfy</artifactId>
         <groupId>com.kyvislabs.ntfy</groupId>
-        <version>8.3.4</version>
+        <version>8.3.5</version>
     </parent>
 
     <artifactId>ntfy-designer</artifactId>

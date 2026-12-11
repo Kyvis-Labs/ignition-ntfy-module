@@ -92,6 +92,48 @@ public class NtfyProperties {
         String.class
     );
 
+    public static final BasicNotificationProfileProperty<String> FILENAME = new BasicNotificationProfileProperty<>(
+        "filename",
+        "NtfyNotification.Properties.Filename.DisplayName",
+        null,
+        String.class
+    );
+
+    public static final BasicNotificationProfileProperty<Boolean> MARKDOWN = new BasicNotificationProfileProperty<>(
+        "markdown",
+        "NtfyNotification.Properties.Markdown.DisplayName",
+        null,
+        Boolean.class
+    );
+
+    public static final BasicNotificationProfileProperty<String> EMAIL = new BasicNotificationProfileProperty<>(
+        "email",
+        "NtfyNotification.Properties.Email.DisplayName",
+        null,
+        String.class
+    );
+
+    public static final BasicNotificationProfileProperty<String> CALL = new BasicNotificationProfileProperty<>(
+        "call",
+        "NtfyNotification.Properties.Call.DisplayName",
+        null,
+        String.class
+    );
+
+    public static final BasicNotificationProfileProperty<Boolean> UPDATE_IN_PLACE = new BasicNotificationProfileProperty<>(
+        "updateInPlace",
+        "NtfyNotification.Properties.UpdateInPlace.DisplayName",
+        null,
+        Boolean.class
+    );
+
+    public static final BasicNotificationProfileProperty<Boolean> CLEAR_ON_ACK = new BasicNotificationProfileProperty<>(
+        "clearOnAck",
+        "NtfyNotification.Properties.ClearOnAck.DisplayName",
+        null,
+        Boolean.class
+    );
+
     /**
      * EXTENDED CONFIG - These are different than the properties above, they are registered for each alarm through the
      * extended config system
@@ -171,11 +213,17 @@ public class NtfyProperties {
         priorityOptions.add(new ConfigurationProperty.Option<>("max", new LocalizedString("NtfyNotification.Properties.Priority.max")));
         PRIORITY.setOptions(priorityOptions);
 
-        TEST_MODE.setDefaultValue(false);
         List<ConfigurationProperty.Option<Boolean>> options = new ArrayList<>();
         options.add(new ConfigurationProperty.Option<>(true, new LocalizedString("words.yes")));
         options.add(new ConfigurationProperty.Option<>(false, new LocalizedString("words.no")));
+        TEST_MODE.setDefaultValue(false);
         TEST_MODE.setOptions(options);
+        MARKDOWN.setDefaultValue(false);
+        MARKDOWN.setOptions(options);
+        UPDATE_IN_PLACE.setDefaultValue(true);
+        UPDATE_IN_PLACE.setOptions(options);
+        CLEAR_ON_ACK.setDefaultValue(true);
+        CLEAR_ON_ACK.setOptions(options);
 
         CLICK_ACTION.setExpressionSource(true);
         CLICK_ACTION.setDefaultValue("");
@@ -185,6 +233,12 @@ public class NtfyProperties {
         ACTIONS.setDefaultValue("");
         ICON.setExpressionSource(true);
         ICON.setDefaultValue("");
+        FILENAME.setExpressionSource(true);
+        FILENAME.setDefaultValue("");
+        EMAIL.setExpressionSource(true);
+        EMAIL.setDefaultValue("");
+        CALL.setExpressionSource(true);
+        CALL.setDefaultValue("");
 
     }
 
