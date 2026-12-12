@@ -98,7 +98,7 @@ The `Throttled Message` property defines the throttled message to send when cons
 ```{alarmEvents.Count} alarm events have occurred.```
 
 ### `Title`
-The `Title` property defines the title of the message in the ntfy app. The title is optional. If empty, the app's name in ntfy is used. More information can be found [here](https://docs.ntfy.sh/publish/#message-title)
+The `Title` property defines the title of the message in the ntfy app. The title is optional. If empty, the app's name in ntfy is used. A title over 1 KB is shortened with an ellipsis, since ntfy 2.28 and later reject longer ones. More information can be found [here](https://docs.ntfy.sh/publish/#message-title)
 
 ### `Priority`
 The `Priority` property defines the priority of the message. On Android, you can set custom notification sounds and vibration patterns on your phone to map to these priorities.  More information can be found [here](https://docs.ntfy.sh/publish/#message-priority)
@@ -112,7 +112,7 @@ The `Priority` property defines the priority of the message. On Android, you can
 | `Max Priority`                    | `max`              |  `Really long vibration bursts, default notification sound with a pop-over notification.` | `?` |
 
 ### `Tags`
-The `Tags` property adds relevant strings and emojies to the notifications. This is a comman separated listed.  If the tag matches an [emoji shortcode](https://docs.ntfy.sh/emojis/), it will be converted to an emoji and prepended to the title or message.  If the tag does not match, it will be listed below the notification.  More information can be found [here](https://docs.ntfy.sh/publish/#tags-emojis)
+The `Tags` property adds relevant strings and emojies to the notifications. This is a comman separated listed.  If the tag matches an [emoji shortcode](https://docs.ntfy.sh/emojis/), it will be converted to an emoji and prepended to the title or message.  If the tag does not match, it will be listed below the notification. Tags past 512 bytes in total are dropped, whole, since ntfy 2.28 and later reject longer lists.  More information can be found [here](https://docs.ntfy.sh/publish/#tags-emojis)
 
 #### Example
 ```+1,no_entry```
@@ -179,7 +179,7 @@ snap = system.file.readFileAsBytes('/var/snapshots/door.jpg')
 system.ntfy.publish(profile='ntfy', topic='door', title='Doorbell', message='Someone is at the door', file=snap, filename='doorbell.jpg')
 ```
 
-`delay` accepts a duration (`30m`, `2h`), a time of day (`9am`, `17:30`), a Unix timestamp, a natural phrase (`tomorrow, 8am`) or an RFC 3339 time (`2026-12-24T08:00:00-06:00`). By default ntfy accepts 10 seconds to 3 days ahead. Times of day are read in the ntfy server's time zone, and a delayed message can't also use `email` or `call`.
+`delay` accepts a duration (`30m`, `2h`), a time of day (`9am`, `17:30`), a Unix timestamp, a natural phrase (`tomorrow, 8am`) or an RFC 3339 time (`2026-12-24T08:00:00-06:00`). By default ntfy accepts 10 seconds to 3 days ahead. Times of day are read in the time zone of the computer running the script (the gateway, or the Vision client or Designer); ntfy servers older than 2.29 ignore that and use their own time zone, and a delayed message can't also use `email` or `call`.
 
 `publish` takes the same arguments but returns a dict, so a script can update, clear or delete its notification later. `clearMessage` dismisses the notification on every device; `deleteMessage` also removes it from the server's cache. Both need ntfy 2.16 or later and take `topic`, `sequenceId`, and either `profile` or `serverUrl` (plus `username`/`password`).
 
