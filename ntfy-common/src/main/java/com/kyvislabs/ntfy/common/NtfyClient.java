@@ -7,8 +7,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +32,13 @@ import org.slf4j.LoggerFactory;
 public class NtfyClient {
     /** ntfy shows at most three action buttons per notification. */
     public static final int MAX_ACTIONS = 3;
+    /** ntfy 2.28+ rejects a larger title with HTTP 400 (error 40057). Counted in UTF-8 bytes. */
+    public static final int MAX_TITLE_BYTES = 1024;
+    /** ntfy 2.28+ rejects larger tags, all of them together, with HTTP 400 (error 40058). UTF-8 bytes. */
+    public static final int MAX_TAGS_BYTES = 512;
+    /** ntfy's error code for an X-Timezone it cannot load. */
+    private static final String TIMEZONE_INVALID = "40059";
+    private static final Logger LIMITS_LOG = LoggerFactory.getLogger("ntfy.client");
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     /** A file upload may take a while on a slow uplink. */
@@ -67,12 +78,26 @@ public class NtfyClient {
     public CompletableFuture<Result> publishAsync(String serverUrl, NtfyMessage msg, String username, String password) {
         HttpRequest request;
         try {
-            request = buildPublish(serverUrl, msg, username, password);
+            request = buildPublish(serverUrl, msg, username, password, true);
         } catch (Exception e) {
             logger.error("Unable to build the message to topic '{}': {}", msg.topic, e.getMessage());
             return CompletableFuture.completedFuture(Result.failed(e.toString()));
         }
-        return attempt(request, 1, "message to topic '" + msg.topic + "'");
+        String what = "message to topic '" + msg.topic + "'";
+        Optional<String> zone = request.headers().firstValue("X-Timezone");
+        if (zone.isEmpty()) {
+            return attempt(request, 1, what);
+        }
+        return attempt(request, 1, what).thenCompose(result -> {
+            // A server without time zone data can load nothing but UTC: rather than lose the message, send it
+            // again without the zone, so a time like "9am" is read in the server's zone as before ntfy 2.29.
+            if (result.status() != 400 || result.error() == null || !result.error().contains(TIMEZONE_INVALID)) {
+                return CompletableFuture.completedFuture(result);
+            }
+            logger.warn("The ntfy server cannot load time zone '{}'; sending the {} without it, so its delay is "
+                    + "read in the server's time zone", zone.get(), what);
+            return attempt(buildPublish(serverUrl, msg, username, password, false), 1, what);
+        });
     }
 
     /**
@@ -249,7 +274,8 @@ public class NtfyClient {
         return Math.min(MAX_RETRY_DELAY_S, 1L << (attempt - 1));
     }
 
-    private static HttpRequest buildPublish(String serverUrl, NtfyMessage msg, String username, String password) {
+    private static HttpRequest buildPublish(String serverUrl, NtfyMessage msg, String username, String password,
+                                            boolean withTimezone) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(topicUrl(serverUrl, msg.topic)))
                 .timeout(msg.file == null ? TIMEOUT : UPLOAD_TIMEOUT);
@@ -274,8 +300,8 @@ public class NtfyClient {
         authorizationHeader(username, password).ifPresent(value -> builder.header("Authorization", value));
 
         // X- names throughout: a bare "Priority" header collides with RFC 9218 and is rewritten by some proxies.
-        setHeader(builder, "X-Title", msg.title);
-        setHeader(builder, "X-Tags", msg.tags);
+        setHeader(builder, "X-Title", limitTitle(msg.title));
+        setHeader(builder, "X-Tags", limitTags(msg.tags));
         setHeader(builder, "X-Priority", msg.priority);
         setHeader(builder, "X-Click", msg.click);
         setHeader(builder, "X-Attach", msg.attach);
@@ -288,6 +314,11 @@ public class NtfyClient {
         setHeader(builder, "X-Email", msg.email);
         setHeader(builder, "X-Call", msg.call);
         setHeader(builder, "X-Delay", msg.delay);
+        if (withTimezone && StringUtils.isNotBlank(msg.delay)) {
+            // Natural-language delays ("9am") are otherwise read in the ntfy server's zone, not ours.
+            setHeader(builder, "X-Timezone",
+                    StringUtils.isNotBlank(msg.timezone) ? msg.timezone.trim() : defaultTimezone());
+        }
         setHeader(builder, "X-Sequence-ID", msg.sequenceId);
         if (msg.markdown) {
             builder.header("X-Markdown", "yes");
@@ -325,11 +356,94 @@ public class NtfyClient {
      * anything outside printable ASCII is sent RFC 2047 encoded, which ntfy decodes for every parameter.
      */
     public static String headerValue(String value) {
-        String cleaned = value.replaceAll("\\p{Cntrl}+", " ").trim();
+        String cleaned = clean(value);
         if (cleaned.chars().allMatch(c -> c >= 0x20 && c < 0x7f)) {
             return cleaned;
         }
         return "=?UTF-8?B?" + Base64.getEncoder().encodeToString(cleaned.getBytes(StandardCharsets.UTF_8)) + "?=";
+    }
+
+    /**
+     * This JVM's zone as an IANA name for X-Timezone, or null when it has none: ntfy rejects a delayed message
+     * whose zone it cannot load, so offset-only zones ("+05:00", "GMT+5") are not sent and ntfy uses its own.
+     */
+    public static String defaultTimezone() {
+        ZoneId zone = ZoneId.systemDefault();
+        if (!(zone instanceof ZoneOffset) && zone.getId().contains("/")) {
+            return zone.getId();  // a region name, e.g. America/Denver or Etc/GMT+5
+        }
+        ZoneId fixed = zone.normalized();
+        return fixed instanceof ZoneOffset offset && offset.getTotalSeconds() == 0 ? "UTC" : null;
+    }
+
+    /** The title, cut at a character boundary and ended with an ellipsis if it is over {@link #MAX_TITLE_BYTES}. */
+    public static String limitTitle(String title) {
+        if (StringUtils.isBlank(title)) {
+            return title;
+        }
+        String cleaned = clean(title);
+        if (utf8Length(cleaned) <= MAX_TITLE_BYTES) {
+            return cleaned;
+        }
+        String ellipsis = "\u2026";
+        String cut = truncateUtf8(cleaned, MAX_TITLE_BYTES - utf8Length(ellipsis)) + ellipsis;
+        LIMITS_LOG.warn("Notification title is {} bytes, over ntfy's {} byte limit; sending it shortened: {}",
+                utf8Length(cleaned), MAX_TITLE_BYTES, truncateUtf8(cleaned, 120) + "...");
+        return cut;
+    }
+
+    /**
+     * Drops empty tags, then keeps whole tags in order while they fit in {@link #MAX_TAGS_BYTES} joined with
+     * commas: a tag is an emoji short code or a label, so half of one is worse than none.
+     */
+    public static String limitTags(String tags) {
+        if (StringUtils.isBlank(tags)) {
+            return null;
+        }
+        List<String> kept = new ArrayList<>();
+        List<String> dropped = new ArrayList<>();
+        int bytes = 0;
+        for (String tag : clean(tags).split(",")) {
+            tag = tag.trim();
+            if (tag.isEmpty()) {
+                continue;
+            }
+            int add = utf8Length(tag) + (kept.isEmpty() ? 0 : 1);
+            if (bytes + add <= MAX_TAGS_BYTES) {
+                kept.add(tag);
+                bytes += add;
+            } else {
+                dropped.add(tag);
+            }
+        }
+        if (!dropped.isEmpty()) {
+            LIMITS_LOG.warn("Notification tags are over {} bytes; dropped {}", MAX_TAGS_BYTES, dropped);
+        }
+        return String.join(",", kept);
+    }
+
+    private static String clean(String value) {
+        return value.replaceAll("\\p{Cntrl}+", " ").trim();
+    }
+
+    private static int utf8Length(String s) {
+        return s.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /** The longest prefix of s, whole code points only, that fits in maxBytes of UTF-8. */
+    private static String truncateUtf8(String s, int maxBytes) {
+        int bytes = 0;
+        int i = 0;
+        while (i < s.length()) {
+            int cp = s.codePointAt(i);
+            int len = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+            if (bytes + len > maxBytes) {
+                break;
+            }
+            bytes += len;
+            i += Character.charCount(cp);
+        }
+        return s.substring(0, i);
     }
 
     /** Drops empty entries and keeps the first {@link #MAX_ACTIONS}. */

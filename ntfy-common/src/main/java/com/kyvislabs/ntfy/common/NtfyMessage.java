@@ -29,6 +29,11 @@ public class NtfyMessage {
     /** Delayed delivery: a duration ("30m"), a time ("9am"), a Unix timestamp or RFC 3339. */
     public String delay;
     /**
+     * IANA zone name ("America/Denver") for reading a natural-language delay such as "9am"; sent only with a delay.
+     * Blank means this JVM's zone. Needs ntfy 2.29 or later; older servers ignore it and use their own zone.
+     */
+    public String timezone;
+    /**
      * Messages with the same sequence ID on a topic update one notification in place, and
      * {@link NtfyClient#clearAsync} can dismiss it. [-_A-Za-z0-9]{1,64}.
      */
@@ -62,6 +67,7 @@ public class NtfyMessage {
         m.email = email;
         m.call = call;
         m.delay = delay;
+        m.timezone = timezone;
         m.sequenceId = sequenceId;
         m.cache = cache;
         m.firebase = firebase;

@@ -122,6 +122,10 @@ public abstract class AbstractScriptModule {
         m.email = args.getString("email").orElse("");
         m.call = args.getString("call").orElse("");
         m.delay = args.getString("delay").orElse("");
+        if (StringUtils.isNotBlank(m.delay)) {
+            // Taken where the script runs, before any RPC: "9am" in a Vision client means that client's 9am.
+            m.timezone = NtfyClient.defaultTimezone();
+        }
         m.sequenceId = args.getString("sequenceId").orElse("");
         return m;
     }
