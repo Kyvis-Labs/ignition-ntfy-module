@@ -177,6 +177,12 @@ public class NtfyAckSubscriber {
 
         CompletableFuture<HttpResponse<Void>> response = http.sendAsync(request.build(), info -> {
             if (info.statusCode() >= 200 && info.statusCode() <= 299) {
+                if (info.headers().firstValue("X-Messages-Truncated").filter("1"::equals).isPresent()) {
+                    // ntfy 2.28+ caps a replay at 10 MB per topic and keeps the newest messages.
+                    logger.warnf("The ack topic replay (since=%s) was cut short by the ntfy server: older acks "
+                            + "were dropped, so alarms acknowledged from a phone in that window may still be "
+                            + "unacknowledged. Use an ack topic that carries only acks.", since);
+                }
                 s.lastActivity = System.currentTimeMillis();
                 s.streaming = true;
                 return HttpResponse.BodySubscribers.fromLineSubscriber(s);
